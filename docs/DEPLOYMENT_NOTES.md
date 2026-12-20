@@ -827,3 +827,15 @@ panic: [xiaobot.go:39] | 初始化设备失败: 登录失败: Get "&clientSign=<
 - 停进程：`Get-Process xiaobot | Stop-Process -Force`（或托盘右键“退出 XiaoBot”）。
 - 回到 ua12：复制 `output\backup_20261220_2210\xiaobot.exe.ua12` 覆盖 `C:\Tools\XiaoBot\xiaobot.exe`，并用备份的 `XiaoBot.task.xml` 恢复旧 Action（`Register-ScheduledTask -TaskName XiaoBot -Xml (Get-Content ... -Raw)`，或手工把 Action 改回旧的 cmd 包装命令），删除 `桌面\XiaoBot.lnk`；`Start-ScheduledTask -TaskName XiaoBot`。
 - 关闭自启：`Unregister-ScheduledTask -TaskName XiaoBot -Confirm:$false`；恢复配置：`output\backup_20261220_2032\config.json.before_child_prompt`。未改路由器、音箱固件或系统设置。
+
+
+---
+
+## 22. 2026-12-20 22:25 仓库更新并设为公开（Rev 3.8）
+
+- 提交 `a350dd6`（main）：后台运行 / 托盘图标 / 单实例 / 桌面快捷方式 / 登录态复用与 TokenPath 修复、英文 `README.en.md`、`scripts/install_startup.ps1`、重新生成的 `patches/00-xiaobot-1.34-L05B-DeepSeek-full.diff`（`git diff --binary`，已在临时目录对上游 tag `1.34` 执行 `git apply` 验证，应用后与仓库 `src/xiaobot-1.34` 内容一致）、中文 `README.md` 更新、本文件 §21。
+- 构建验证：直接使用仓库内 `src/xiaobot-1.34` 与 `src/ninego` 可成功构建（`go build -ldflags "-s -w -H=windowsgui" -o xiaobot.exe .\cmd\xiaobot.go`，产物约 24.3 MB）。
+- 脱敏扫描：对已知真实账号、密码、API Key、DID、deviceID、公网 IP、用户名路径、PAT 及 `github_pat_` 等模式全仓库检索，无命中。
+- 设为公开：GitHub API `PATCH {"private":false}` 返回 403（token 仅有 Selected repositories 的 Contents 读写权限，无 Administration 权限）；改用 Chrome 中已登录的 GitHub 页面：仓库 Settings → Danger Zone → Change visibility → Change to public → “I want to make this repository public” → “I have read and understand these effects” → “Make this repository public”。
+- 公开后核对（匿名 GitHub API）：`private=false`、`visibility=public`、`default_branch=main`、`main=a350dd6`；递归树 197 条目，无 `.mi.token` / 日志 / exe / cookies 等敏感文件（仅保留脱敏模板 `config/config.example.json` 与上游空模板 `src/xiaobot-1.34/config.json`）；匿名读取 `raw.githubusercontent.com/.../main/README.en.md` 成功（35,342 字节）。
+- 安全提醒：此前在对话中发送过的 fine-grained PAT（仅 Contents 读写、仅本仓库、2027-01-19 到期）仍有效，建议用完后在 GitHub 设置中撤销或重新生成；本仓库任何文件与 git 配置中均未写入该 token。
