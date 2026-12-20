@@ -1,0 +1,321 @@
+diff --git a/miservice/io.go b/miservice/io.go
+index e29d39f..64e06c1 100644
+--- a/miservice/io.go
++++ b/miservice/io.go
+@@ -24,8 +24,16 @@ func NewIOService(account *Account, region *string) *IOService {
+ }
+ 
+ func (s *IOService) Request(uri string, data map[string]interface{}) (map[string]interface{}, error) {
++	headers := http.Header{
++		// MIoT 云接口（api.io.mi.com）会拒绝旧版 iOS 6.0.103 客户端（返回 -127 client withdraw）。
++		// 改为仍在服务的安卓客户端 UA，并在 prepareData 中动态带上设备 deviceId。
++		"x-xiaomi-protocal-flag-cli": []string{"PROTOCAL-HTTP2"},
++		//"miot-accept-encoding":       []string{"GZIP"},
++		//"miot-encrypt-algorithm":     []string{"ENCRYPT-RC4"},
++	}
+ 	prepareData := func(token *Tokens, cookies map[string]string) url.Values {
+ 		cookies["PassportDeviceId"] = token.DeviceId
++		headers.Set("User-Agent", "Android-7.1.1-1.0.0-ONEPLUS A3010-136-"+token.DeviceId+" APP/xiaomi.smarthome APPV/62830")
+ 		/*cookies["countryCode"] = "CN"
+ 		  cookies["locale"] = "zh_CN"
+ 		  cookies["timezone"] = "GMT+08:00"
+@@ -37,14 +45,6 @@ func (s *IOService) Request(uri string, data map[string]interface{}) (map[string
+ 		  cookies["yetAnotherServiceToken"] = account.serviceToken*/
+ 		return signData(uri, data, token.Sids[MIIO_SID].Ssecurity)
+ 	}
+-
+-	headers := http.Header{
+-		"User-Agent":                 []string{"iOS-14.4-6.0.103-iPhone12,3--D7744744F7AF32F0544445285880DD63E47D9BE9-8816080-84A3F44E137B71AE-iPhone"},
+-		"x-xiaomi-protocal-flag-cli": []string{"PROTOCAL-HTTP2"},
+-		//"User-Agent":                 []string{"MICO/AndroidApp/@SHIP.TO.2A2FE0D7@/2.4.40"},
+-		//"miot-accept-encoding":       []string{"GZIP"},
+-		//"miot-encrypt-algorithm":     []string{"ENCRYPT-RC4"},
+-	}
+ 	var resp map[string]interface{}
+ 	err := s.account.Request(MIIO_SID, s.server+uri, nil, prepareData, headers, true, &resp)
+ 	if err != nil {
+diff --git a/xiaobot.go b/xiaobot.go
+index fab1dcc..ad3ce89 100644
+--- a/xiaobot.go
++++ b/xiaobot.go
+@@ -189,6 +189,10 @@ func (mt *MiBot) pollLatestAsk() {
+ 					mt.LastTimestamp = r.Time
+ 				} else if r.Time > mt.LastTimestamp {
+ 					mt.LastTimestamp = r.Time
++					// 本程序为取消小爱原生媒体技能而注入的"停止播放"指令记录（无应答），不当作新问题处理
++					if r.Query == "停止播放" && len(r.Answers) == 0 {
++						continue
++					}
+ 					mt.UpdateMonitor(-1)
+ 					mt.records <- r //捕获到对话
+ 					log.Debug("get latest ask:", mt.LastTimestamp, mt.records)
+diff --git a/xiaotalk.go b/xiaotalk.go
+index e2c417d..d86394f 100644
+--- a/xiaotalk.go
++++ b/xiaotalk.go
+@@ -218,7 +218,13 @@ func (mt *MiTalk) sleep(seconds float64) bool {
+ }
+ 
+ // miTTS 文本转语音，优化分片处理
+-func (mt *MiTalk) miTTS(message string, waitForFinish bool) error {
++// 播放期间是否操作播放器暂停（默认 true）。
++// 媒体技能路径传 false：不发送任何 PlayerPause。实测 pause 有两个副作用：
++// 1) 网络慢时会晚到，把刚发出的 TTS 立刻暂停（表现为完全无声）；
++// 2) 打断 TTS 后原生技能继续下一步，把队列里的喜马拉雅音频放出来。
++// 而 TTS 自然播完不会让被暂停的原生队列恢复，所以最稳的做法是全程不碰 pause。
++func (mt *MiTalk) miTTS(message string, waitForFinish bool, keepPlayer ...bool) error {
++	touchPlayer := len(keepPlayer) == 0 || !keepPlayer[0]
+ 	if mt.ChatDontTTS == 1 { // chat模式为不发音
+ 		return nil
+ 	}
+@@ -232,7 +238,14 @@ func (mt *MiTalk) miTTS(message string, waitForFinish bool) error {
+ 	}
+ 	mt.LastDelaySeconds = int64(calculateTtsElapse(message))
+ 	mt.Bot.updateLatestAskTime()
+-	mt.Bot.activeSpeakerVoice(0)
++	// 说明：MIoT TTS 与原生内容共用媒体播放器，静音循环（PlayerPause）会连带暂停我们的播报；
++	// 因此发 TTS 前先解除循环，等一拍让循环里可能已在途的 pause 落地，再补一次 pause 后立刻发 TTS。
++	// 原生已暂停的内容（待播 TTS/喜马拉雅音频）不会自行恢复。
++	if touchPlayer {
++		mt.Bot.activeSpeakerVoice(0)
++		time.Sleep(300 * time.Millisecond)
++		mt.Box.stopSpeaker()
++	}
+ 	var value string
+ 	for message != "" {
+ 		if utf8.RuneCountInString(message) > maxttsWord {
+@@ -249,6 +262,7 @@ func (mt *MiTalk) miTTS(message string, waitForFinish bool) error {
+ 		}
+ 
+ 		if err := mt.Box.miTTS(value); err != nil {
++			mt.Bot.activeSpeakerVoice(0)
+ 			return fmt.Errorf("TTS命令执行失败: %w", err)
+ 		}
+ 
+@@ -256,16 +270,23 @@ func (mt *MiTalk) miTTS(message string, waitForFinish bool) error {
+ 			statusPlaying, _ := mt.Box.speakerIsPlaying()
+ 			//不支持查询状态的音箱走sleep延时(按文字长度计算延时的时间)
+ 			if statusPlaying != 0 && statusPlaying != 1 {
+-				elapse := calculateTtsElapse(value)
+-				//startTime := time.Now() // 获取开始时间
+-				//fmt.Println(startTime)
+-				mt.sleep(float64(elapse)) //time.Sleep(elapse)
+-				//elapsedTime := time.Since(startTime) // 计算耗时
+-				//fmt.Println("执行时间：", elapsedTime)
++				// 注意：calculateTtsElapse 返回的 Duration 数值是按“秒”使用的（原逻辑 mt.sleep(float64(elapse))）。
++				// 估算偏紧会提前 stopSpeaker 截断尾音并让原生媒体接手，这里留 15% + 1s 余量。
++				elapseSec := float64(calculateTtsElapse(value))
++				waitSec := elapseSec*1.15 + 1.0
++				log.Printf("AI播报等待: %d字 估算%.1fs 实际等待%.1fs", utf8.RuneCountInString(value), elapseSec, waitSec)
++				mt.sleep(waitSec)
+ 			}
+ 			mt.Box.waitForTTSFinish()
+ 		}
+ 	}
++	if touchPlayer {
++		// 播报结束收尾：补几拍 stopSpeaker，防止原生媒体/播报在收尾时恢复（"讲故事"类喜马拉雅音频）。
++		for i := 0; i < 3; i++ {
++			mt.Box.stopSpeaker()
++			time.Sleep(300 * time.Millisecond)
++		}
++	}
+ 	return nil
+ }
+ 
+@@ -383,6 +404,29 @@ func (mt *MiTalk) waitForCompleteAnswer(query string, answer *string) error {
+ 	return nil
+ }
+ 
++// hasMediaAnswer 判断小爱原生回答中是否包含音频/媒体类答案（如"讲故事"触发的喜马拉雅音频）
++func hasMediaAnswer(record *Record) bool {
++	for _, a := range record.Answers {
++		if strings.EqualFold(a.Type, "AUDIO") {
++			return true
++		}
++	}
++	return false
++}
++
++// cancelNativeMedia 向音箱发送"停止播放"原生指令，取消小爱正在执行/待播的媒体技能
++// （如"讲故事"触发的喜马拉雅音频与待播 TTS）。该指令无 TTS 应答；
++// 其产生的 query="停止播放" 记录（无 answers）会在 pollLatestAsk 中被忽略。
++func (mt *MiTalk) cancelNativeMedia() {
++	log.Println("发送原生指令: 停止播放")
++	if err := mt.Box.miAction("停止播放"); err != nil {
++		log.Error("取消原生媒体失败:", err)
++		return
++	}
++	// 给设备执行/清理媒体会话留出时间
++	time.Sleep(1200 * time.Millisecond)
++}
++
+ // 判断是否需要停止播放
+ func needStop(answer string) bool {
+ 	if answer == "" || answer == "-" {
+@@ -465,6 +509,82 @@ func (mt *MiTalk) playThinking() {
+ 	}
+ }
+ 
++// 原生保留场景：点歌 / 播放 / 暂停 / 切歌 / 音量 / 闭嘴安静等音乐与播放控制指令，直接交给小爱原生处理；
++// 其余所有提问（包括不带"请问"等关键词的）一律由大模型作答。
++func isNativeMusicControl(query string) bool {
++	q := strings.TrimSpace(query)
++	if q == "" || q == WakeupKeyword {
++		return true
++	}
++	q = strings.TrimRight(q, "！!。.，,~～ ")
++	// 向大模型提问的句式优先（含疑问词/疑问语气），不当作音乐控制
++	for _, w := range []string{
++		"请问", "问一下", "为什么", "为何", "怎么", "如何", "是什么", "什么是", "什么", "啥", "什么意思",
++		"哪个", "哪些", "哪里", "哪儿", "谁", "什么时候", "几点", "多少", "几个", "几种",
++		"能不能", "可不可以", "是不是", "有没有", "要不要", "会不会", "该不该", "值不值得",
++		"吗", "呢", "介绍", "解释", "区别", "原因", "原理", "帮我写", "写一篇", "翻译",
++	} {
++		if strings.Contains(q, w) {
++			return false
++		}
++	}
++	// 极短指令（如单个"停"）与英文控制词
++	switch q {
++	case "停", "停吧", "停停", "暂停", "继续", "播放", "放", "唱", "换", "切", "重播", "大声", "小声", "闭嘴", "安静", "静音":
++		return true
++	}
++	lower := strings.ToLower(q)
++	for _, w := range []string{"stop", "pause", "resume", "next", "previous", "prev", "skip", "shut up", "mute", "volume", "play", "music"} {
++		if strings.Contains(lower, w) {
++			return true
++		}
++	}
++	controlWords := []string{
++		// 播放/暂停/继续
++		"播放", "开始播", "继续播", "接着放", "接着播", "暂停", "继续", "恢复播放", "重新播放", "重播", "从头播", "从头放", "单曲", "循环播放", "循环",
++		// 停止/关闭/安静（含口语与情绪化说法：闭嘴、别吵、别说了等）
++		"停止", "停下", "停一下", "停掉", "停了吧", "别放", "不要放", "别播", "不要播", "别唱", "不要唱",
++		"别说了", "不要说了", "别讲了", "不要讲了", "别念了", "不要念了", "别出声", "别说话", "不要说话",
++		"别吵", "不要吵", "吵死了", "闭嘴", "住嘴", "住口", "消停", "安静", "静一静", "别叫了", "不要叫了", "不许说了", "不许唱了",
++		"关了", "关掉", "关闭", "关一下", "把音乐关", "把歌关", "关音乐", "关歌", "退出播放", "退出音乐", "取消播放", "不听了", "别听了", "不要听了",
++		// 切歌/播放模式/列表
++		"下一首", "下一曲", "下一个", "下一首歌", "下首歌", "换一首", "换首歌", "换一个", "上一首", "上一曲", "上一个", "前一曲", "前一首",
++		"切歌", "切一下", "跳过", "快进", "快退",
++		"单曲循环", "列表循环", "全部循环", "顺序播放", "随机播放", "随机播", "不循环", "取消循环",
++		"播放列表", "列表", "歌单", "播放记录", "播放历史", "最近播放", "历史记录", "清空列表", "下一首播放",
++		// 收藏/喜欢/下载/歌词
++		"收藏", "取消收藏", "喜欢这首歌", "我喜欢这首歌", "我喜欢的音乐", "我喜欢的歌", "不喜欢这首歌", "下载这首歌", "下载",
++		"歌词", "显示歌词", "隐藏歌词", "关闭歌词",
++		// 音量
++		"音量", "声音大", "声音小", "大声", "小声", "大点声", "小点声", "大一点声", "小一点声", "声音调", "调高", "调低", "调大", "调小",
++		"音量调", "调大音量", "调小音量", "调高音量", "调低音量", "增大音量", "减小音量", "提高音量", "降低音量",
++		"最大音量", "最小音量", "调到最大", "调到最小", "静音", "取消静音", "解除静音", "打开静音",
++		// 点歌/听歌/唱歌句式
++		"点歌", "点一首", "点首歌", "点播", "来一首", "来首歌", "来首", "来点音乐", "来点歌",
++		"放一首", "放首歌", "放首", "放个歌", "放点音乐", "放音乐", "放首歌", "放歌", "放给我听",
++		"听歌", "听音乐", "听一首", "听首歌", "我要听", "想听", "给我放", "给我来一首", "给我来首", "给我唱", "给我唱一首",
++		"唱一首", "唱首歌", "唱个歌", "唱首歌", "来一首歌",
++		// 音源/频道/曲风
++		"喜马拉雅", "QQ音乐", "酷狗", "网易云", "咪咕", "酷我", "蓝牙音乐", "本地音乐", "电台", "广播", "有声书", "听书", "相声", "评书",
++		"儿歌", "白噪音", "助眠", "轻音乐", "摇滚", "民谣", "爵士", "古典", "流行音乐", "动感",
++		"打开音乐", "打开喜马拉雅", "打开QQ音乐", "打开酷狗", "打开网易云",
++	}
++	for _, w := range controlWords {
++		if strings.Contains(q, w) {
++			// "想听/我要听/给我唱"等：短句才算点歌，避免"我想听听你的建议"被误判
++			if w == "想听" || w == "我要听" || w == "给我唱" {
++				askAdvice := strings.Contains(q, "建议") || strings.Contains(q, "意见") || strings.Contains(q, "看法") || strings.Contains(q, "想法") || strings.Contains(q, "你的")
++				if strings.ContainsAny(q, "歌曲") || (utf8.RuneCountInString(q) <= 9 && !askAdvice) {
++					return true
++				}
++				continue
++			}
++			return true
++		}
++	}
++	return false
++}
++
+ // 统一处理对话逻辑，消除代码冗余
+ func (mt *MiTalk) handleConversation(record Record, isMuteMode bool) error {
+ 	// 问题
+@@ -472,6 +592,11 @@ func (mt *MiTalk) handleConversation(record Record, isMuteMode bool) error {
+ 	if query == "" {
+ 		return nil
+ 	}
++	// 原生音乐控制（点歌/播放/暂停/切歌/音量等）直接放行给小爱，不打断也不转大模型
++	if isNativeMusicControl(query) {
++		log.Println("原生音乐控制，交给小爱处理:", query)
++		return nil
++	}
+ 	// 问题脚本处理
+ 	if mt.config.QueryJS != "" {
+ 		log.Println("Call query.bot")
+@@ -494,12 +619,20 @@ func (mt *MiTalk) handleConversation(record Record, isMuteMode bool) error {
+ 	log.Println(strings.Repeat("-", 20))
+ 	log.Printf("问题：%s？\n", query)
+ 
++	// 小爱原生回答若含 AUDIO（如"讲故事"触发喜马拉雅音频）：
++	// 启动静音循环压住原生播报/音频，并让AI自己作答，不复述小爱的推荐语。
++	mediaSkill := hasMediaAnswer(&record)
++	if mediaSkill {
++		log.Println("检测到小爱原生媒体回答(AUDIO)，保持静音并由AI作答")
++	}
+ 	// 根据模式决定是否立即静音
+-	firstlyStopped := needStop(answer)
+-	if mt.InConversation || isMuteMode || firstlyStopped || mt.Bot.monitor.Status() != 0xFFFF /*监控模式*/ {
+-		if !hasGPT && mt.ChatDontTTS == -1 {
+-			// 无AI配置,且chat要发音
+-		} else {
++	firstlyStopped := needStop(answer) || mediaSkill
++	// 所有需要 AI 作答的轮次都不启动静音循环、也不发任何 PlayerPause：
++	// 网络慢时 pause 请求会晚到，把刚发出的 TTS 立刻暂停（表现为小爱说完后没有 AI 回答）；
++	// 打断 TTS 还会让原生技能继续下一步（放出喜马拉雅音频）。统一改用原生"停止播放"指令打断小爱。
++	// 仅无 AI 配置的旧模式保留静音循环。
++	if !hasGPT && (mt.InConversation || isMuteMode || firstlyStopped || mt.Bot.monitor.Status() != 0xFFFF /*监控模式*/) {
++		if mt.ChatDontTTS != -1 {
+ 			mt.Bot.startSpeakerMuteLoop()
+ 		}
+ 	}
+@@ -540,12 +673,10 @@ func (mt *MiTalk) handleConversation(record Record, isMuteMode bool) error {
+ 			return
+ 		}
+ 
+-		// 在非对话模式且没Loop静音下检查是否需要处理
+-		if /*!mt.InConversation &&*/ !firstlyStopped && !mt.Bot.loopStopSpeaker() && !mt.needAskJarvis(query) {
+-			//未被静音(已一定不是对话模式||监控模式),提问词首不匹配+且为有效回答!firstlyStopped(=!needStop)
+-			log.Println("不需要问AI:", answer)
+-			return
+-		}
++		// 除原生音乐控制（已在入口放行）外，所有提问都交给大模型，不再要求以"请问"等关键词开头
++
++		// 作答前先发送原生"停止播放"：打断小爱当前播报，并取消待播媒体技能（如喜马拉雅音频）
++		mt.cancelNativeMedia()
+ 
+ 		// 后台播放思考提示（此后loopStopSpeaker状态=False？）
+ 		if hasGPT {
+@@ -566,7 +697,7 @@ func (mt *MiTalk) handleConversation(record Record, isMuteMode bool) error {
+ 
+ 		// 调用AI获取回答
+ 		unknown := ""
+-		if !mt.InConversation && !needStop(answer) /*&& !mt.needAskJarvis(query)*/ { //非连续对话+小爱回复有效,且提问可不用AI回复
++		if !mt.InConversation && !needStop(answer) && !mediaSkill /*&& !mt.needAskJarvis(query)*/ { //非连续对话+小爱回复有效,且提问可不用AI回复
+ 			unknown = answer
+ 		}
+ 		message, aiSpokenText, err := mt.askJarvis(query, unknown, mt.config.Stream)
+@@ -584,10 +715,16 @@ func (mt *MiTalk) handleConversation(record Record, isMuteMode bool) error {
+ 		// 检查回答相似度，避免重复播放
+ 		fullAiResponse := aiSpokenText + message
+ 		needAI := (answer != fullAiResponse && levenshtein.RatioForStrings([]rune(answer), []rune(fullAiResponse), levenshtein.DefaultOptions) < 0.5)
+-		if mt.InConversation || isMuteMode || firstlyStopped || mt.Bot.monitor.Status() != 0xFFFF /*监控模式*/ ||
++		// 有 AI 配置时一律播报大模型的回答：此前已用"停止播放"打断了小爱原生播报，
++		// 若不播报自己的回答就会出现"小爱被掐断后彻底无声"。
++		if hasGPT || mt.InConversation || isMuteMode || firstlyStopped || mt.Bot.monitor.Status() != 0xFFFF /*监控模式*/ ||
+ 			needAI {
+-			// 播放AI的回答
+-			mt.miTTS(message, mt.InConversation /*false*/)
++			// 播放AI的回答（不操作播放器暂停，自然播完即可）
++			mt.miTTS(message, true, true)
++			if mediaSkill {
++				// 播报结束后再次取消原生媒体：技能音频可能要到我们播报结束、音频通道释放后才真正开始播
++				mt.cancelNativeMedia()
++			}
+ 			//log.Println("ai-tts播放:", message)
+ 		} else if mt.Bot.speaker.Status() != 0 { //mt.loopStopSpeaker() {
+ 			// 播放小爱的回答

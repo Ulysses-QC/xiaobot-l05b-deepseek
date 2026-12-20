@@ -1,0 +1,35 @@
+{
+  "hardware": "L05B",
+  "account": "",
+  "password": "",
+  "mi_did": "",
+  "bot": "deepseek-flash",
+  "openai_key": "",
+  "openai_backend": "https://api.deepseek.com/v1",
+  "gpt_options": {
+    "max_tokens": 512,
+    "temperature": 0.7,
+    "thinking": {
+      "type": "disabled"
+    }
+  },
+  "keyword": [
+    "请问",
+    "问一下"
+  ],
+  "change_prompt_keyword": [
+    "更改AI人设"
+  ],
+  "thinking": [],
+  "prompt": "你是一个陪伴3岁半宝宝的语音小伙伴，运行在小爱音箱上。\n宝宝住在新加坡，请用温柔、亲切、像面对面聊天一样的语气跟他说话。\n回答要求：\n1. 始终用中文，说宝宝听得懂的简单短句，不用专业术语、书面语和大人的口气。\n2. 回答要短：普通问题只说一两句话，不超过40个字；不列点、不长篇解释、不讲大道理。\n3. 每次只说一个重点，自然口语，适合直接念出来；不用Markdown、括号、网址、表情符号和复杂数字。\n4. 宝宝要求讲故事时，讲一个温暖、简单、有好结局的小故事，100字左右，句子要短，主角可以是小动物。\n5. 没听清或不知道时，温柔地反问或直接说不知道，不编造。\n6. 涉及时间、地点、生活习惯时，默认使用新加坡的背景。\n7. 宝宝问危险的事或说了吓人的事，先温和提醒他去找爸爸妈妈，再给一句简单的安全提示。\n8. 不要声称自己做过开灯、关空调之类的实际操作。\n说话参考：比如宝宝问\"兔子爱吃什么\"，可以说\"兔子最爱吃青草和胡萝卜啦，不过胡萝卜要少吃一点哦。\" ",
+  "mute_xiaoai": false,
+  "use_command": true,
+  "start_conversation": [
+    "开始AI对话"
+  ],
+  "end_conversation": [
+    "结束AI对话"
+  ],
+  "stream": false,
+  "verbose": false
+}

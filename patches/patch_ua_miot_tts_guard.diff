@@ -1,0 +1,84 @@
+diff --git a/miservice/io.go b/miservice/io.go
+index e29d39f..64e06c1 100644
+--- a/miservice/io.go
++++ b/miservice/io.go
+@@ -24,8 +24,16 @@ func NewIOService(account *Account, region *string) *IOService {
+ }
+ 
+ func (s *IOService) Request(uri string, data map[string]interface{}) (map[string]interface{}, error) {
++	headers := http.Header{
++		// MIoT 云接口（api.io.mi.com）会拒绝旧版 iOS 6.0.103 客户端（返回 -127 client withdraw）。
++		// 改为仍在服务的安卓客户端 UA，并在 prepareData 中动态带上设备 deviceId。
++		"x-xiaomi-protocal-flag-cli": []string{"PROTOCAL-HTTP2"},
++		//"miot-accept-encoding":       []string{"GZIP"},
++		//"miot-encrypt-algorithm":     []string{"ENCRYPT-RC4"},
++	}
+ 	prepareData := func(token *Tokens, cookies map[string]string) url.Values {
+ 		cookies["PassportDeviceId"] = token.DeviceId
++		headers.Set("User-Agent", "Android-7.1.1-1.0.0-ONEPLUS A3010-136-"+token.DeviceId+" APP/xiaomi.smarthome APPV/62830")
+ 		/*cookies["countryCode"] = "CN"
+ 		  cookies["locale"] = "zh_CN"
+ 		  cookies["timezone"] = "GMT+08:00"
+@@ -37,14 +45,6 @@ func (s *IOService) Request(uri string, data map[string]interface{}) (map[string
+ 		  cookies["yetAnotherServiceToken"] = account.serviceToken*/
+ 		return signData(uri, data, token.Sids[MIIO_SID].Ssecurity)
+ 	}
+-
+-	headers := http.Header{
+-		"User-Agent":                 []string{"iOS-14.4-6.0.103-iPhone12,3--D7744744F7AF32F0544445285880DD63E47D9BE9-8816080-84A3F44E137B71AE-iPhone"},
+-		"x-xiaomi-protocal-flag-cli": []string{"PROTOCAL-HTTP2"},
+-		//"User-Agent":                 []string{"MICO/AndroidApp/@SHIP.TO.2A2FE0D7@/2.4.40"},
+-		//"miot-accept-encoding":       []string{"GZIP"},
+-		//"miot-encrypt-algorithm":     []string{"ENCRYPT-RC4"},
+-	}
+ 	var resp map[string]interface{}
+ 	err := s.account.Request(MIIO_SID, s.server+uri, nil, prepareData, headers, true, &resp)
+ 	if err != nil {
+diff --git a/xiaotalk.go b/xiaotalk.go
+index e2c417d..810af3f 100644
+--- a/xiaotalk.go
++++ b/xiaotalk.go
+@@ -232,7 +232,8 @@ func (mt *MiTalk) miTTS(message string, waitForFinish bool) error {
+ 	}
+ 	mt.LastDelaySeconds = int64(calculateTtsElapse(message))
+ 	mt.Bot.updateLatestAskTime()
+-	mt.Bot.activeSpeakerVoice(0)
++	// 说明：播报期间保持静音循环（不在此处解除），避免小爱原生回答/音频在 AI 播报期间插播；
++	// 播报结束（或出错）后再调用 activeSpeakerVoice(0) 解除。
+ 	var value string
+ 	for message != "" {
+ 		if utf8.RuneCountInString(message) > maxttsWord {
+@@ -249,6 +250,7 @@ func (mt *MiTalk) miTTS(message string, waitForFinish bool) error {
+ 		}
+ 
+ 		if err := mt.Box.miTTS(value); err != nil {
++			mt.Bot.activeSpeakerVoice(0)
+ 			return fmt.Errorf("TTS命令执行失败: %w", err)
+ 		}
+ 
+@@ -266,6 +268,14 @@ func (mt *MiTalk) miTTS(message string, waitForFinish bool) error {
+ 			mt.Box.waitForTTSFinish()
+ 		}
+ 	}
++	mt.Bot.activeSpeakerVoice(0)
++	// 播报结束后收尾：清掉可能残留的小爱原生媒体播放（例如"讲故事"类查询触发的喜马拉雅音频）
++	go func() {
++		for i := 0; i < 3; i++ {
++			mt.Box.stopSpeaker()
++			time.Sleep(350 * time.Millisecond)
++		}
++	}()
+ 	return nil
+ }
+ 
+@@ -586,8 +596,8 @@ func (mt *MiTalk) handleConversation(record Record, isMuteMode bool) error {
+ 		needAI := (answer != fullAiResponse && levenshtein.RatioForStrings([]rune(answer), []rune(fullAiResponse), levenshtein.DefaultOptions) < 0.5)
+ 		if mt.InConversation || isMuteMode || firstlyStopped || mt.Bot.monitor.Status() != 0xFFFF /*监控模式*/ ||
+ 			needAI {
+-			// 播放AI的回答
+-			mt.miTTS(message, mt.InConversation /*false*/)
++			// 播放AI的回答（始终等待估算播报时长结束，期间保持静音循环以拦截小爱原生插播）
++			mt.miTTS(message, true)
+ 			//log.Println("ai-tts播放:", message)
+ 		} else if mt.Bot.speaker.Status() != 0 { //mt.loopStopSpeaker() {
+ 			// 播放小爱的回答

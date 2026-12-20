@@ -1,0 +1,36 @@
+diff --git a/miservice/io.go b/miservice/io.go
+index e29d39f..64e06c1 100644
+--- a/miservice/io.go
++++ b/miservice/io.go
+@@ -24,8 +24,16 @@ func NewIOService(account *Account, region *string) *IOService {
+ }
+ 
+ func (s *IOService) Request(uri string, data map[string]interface{}) (map[string]interface{}, error) {
++	headers := http.Header{
++		// MIoT 云接口（api.io.mi.com）会拒绝旧版 iOS 6.0.103 客户端（返回 -127 client withdraw）。
++		// 改为仍在服务的安卓客户端 UA，并在 prepareData 中动态带上设备 deviceId。
++		"x-xiaomi-protocal-flag-cli": []string{"PROTOCAL-HTTP2"},
++		//"miot-accept-encoding":       []string{"GZIP"},
++		//"miot-encrypt-algorithm":     []string{"ENCRYPT-RC4"},
++	}
+ 	prepareData := func(token *Tokens, cookies map[string]string) url.Values {
+ 		cookies["PassportDeviceId"] = token.DeviceId
++		headers.Set("User-Agent", "Android-7.1.1-1.0.0-ONEPLUS A3010-136-"+token.DeviceId+" APP/xiaomi.smarthome APPV/62830")
+ 		/*cookies["countryCode"] = "CN"
+ 		  cookies["locale"] = "zh_CN"
+ 		  cookies["timezone"] = "GMT+08:00"
+@@ -37,14 +45,6 @@ func (s *IOService) Request(uri string, data map[string]interface{}) (map[string
+ 		  cookies["yetAnotherServiceToken"] = account.serviceToken*/
+ 		return signData(uri, data, token.Sids[MIIO_SID].Ssecurity)
+ 	}
+-
+-	headers := http.Header{
+-		"User-Agent":                 []string{"iOS-14.4-6.0.103-iPhone12,3--D7744744F7AF32F0544445285880DD63E47D9BE9-8816080-84A3F44E137B71AE-iPhone"},
+-		"x-xiaomi-protocal-flag-cli": []string{"PROTOCAL-HTTP2"},
+-		//"User-Agent":                 []string{"MICO/AndroidApp/@SHIP.TO.2A2FE0D7@/2.4.40"},
+-		//"miot-accept-encoding":       []string{"GZIP"},
+-		//"miot-encrypt-algorithm":     []string{"ENCRYPT-RC4"},
+-	}
+ 	var resp map[string]interface{}
+ 	err := s.account.Request(MIIO_SID, s.server+uri, nil, prepareData, headers, true, &resp)
+ 	if err != nil {
