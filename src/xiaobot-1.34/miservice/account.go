@@ -55,6 +55,15 @@ func (ma *Account) Login(sid string) error {
 			}
 		}
 	}
+	// 已有对应 sid 的 serviceToken 时直接复用，避免每次启动都调用账号登录接口。
+	// 小米账号在海外 IP 下频繁 serviceLogin 容易触发安全验证（securityStatus=16，
+	// 返回的 location 为空，随后报 unsupported protocol scheme ""）导致启动失败；
+	// serviceToken 真正失效时 Request() 仍会清空 token 并走正常重新登录流程。
+	if ma.token != nil {
+		if st, ok := ma.token.Sids[sid]; ok && st.ServiceToken != "" && st.Ssecurity != "" {
+			return nil
+		}
+	}
 	if ma.token == nil {
 		ma.token = NewTokens()
 		ma.token.UserName = ma.username

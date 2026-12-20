@@ -6,8 +6,11 @@
 - **其余所有提问都交给大模型**：不需要再说“请问”开头；小爱原生最多说半句就会被原生“停止播放”指令打断，随后由 DeepSeek 用温柔、简短的口语回答，并通过音箱原生 TTS 播报。
 - **默认人设是 3 岁半宝宝的语音小伙伴**：普通回答一两句话、不超过 40 字，不用专业术语，讲故事约 100 字、温暖有好结局。
 - **不影响原厂功能**：不刷机、不 Root、不改路由器，保留米家 App、蓝牙网关与子设备上报。
+- **后台运行 + 任务栏托盘图标 + 桌面快捷方式**：编译为 Windows GUI 子系统程序，开机自启不再弹出黑色 cmd 窗口；托盘图标右键可打开配置页/对话页或**退出 XiaoBot**；桌面快捷方式 `XiaoBot.lnk` 一键启动；重复启动会提示“已在后台运行”而不会产生第二个实例。
 
 > 本仓库基于 [`axcom/xiaobot`](https://github.com/axcom/xiaobot) 的 **1.34** 发行版（tag `1.34`，commit `1a09315`）修改，并附带部署过程中用到的诊断脚本和完整记录。所有凭证、设备标识、个人网络信息均已脱敏。
+>
+> English version (backup): [`README.en.md`](README.en.md)
 
 ---
 
@@ -18,11 +21,13 @@
 | 音箱 | 小米小爱音箱 Play，型号 **L05B**，原厂固件，未刷机/未 Root |
 | 账号 / 地区 | 中国大陆小米账号，在新加坡使用（默认时区 Asia/Singapore，UTC+8） |
 | 主机 | Windows 11 专业版（10.0.26300，64 位），AMD Ryzen 7 6800H（8 核 16 线程），27.7 GB 内存 |
-| 部署目录 | `C:\Tools\XiaoBot`（`xiaobot.exe`、`config.json`、`.mi.token`、`.device_id`、日志） |
-| 运行方式 | Windows 任务计划程序任务 **`XiaoBot`**：当前用户登录时触发（AtLogOn），`cmd.exe /c cd /d C:\Tools\XiaoBot && xiaobot.exe -w 127.0.0.1:9997 >> run.log 2>> run.err.log`，单实例（IgnoreNew） |
+| 部署目录 | `C:\Tools\XiaoBot`（`xiaobot.exe`、`xiaobot.ico`、`config.json`、`.mi.token`、`.device_id`、日志） |
+| 运行方式 | Windows 任务计划程序任务 **`XiaoBot`**：当前用户登录时触发（AtLogOn），**直接启动** `C:\Tools\XiaoBot\xiaobot.exe -w 127.0.0.1:9997`（工作目录 `C:\Tools\XiaoBot`，单实例 IgnoreNew）。GUI 子系统程序，**没有 cmd 窗口**；程序自行把日志追加到 `run.log` / `run.err.log` |
+| 托盘图标 | 任务栏通知区域（Windows 11 默认在右下角“隐藏的图标”溢出面板里，可拖到任务栏直接显示）；提示文字 `XiaoBot · 小爱音箱 AI 助手`；右键菜单：`打开配置页面` / `打开 Web 对话` / `退出 XiaoBot`；左键双击打开配置页面 |
+| 桌面快捷方式 | `XiaoBot.lnk`（桌面）→ 目标 `C:\Tools\XiaoBot\xiaobot.exe`，参数 `-w 127.0.0.1:9997`，起始位置 `C:\Tools\XiaoBot`，图标 `xiaobot.ico`；可随时手动启动，已运行时再点只会弹出“已在后台运行”的提示 |
 | 监听地址 | 仅 `127.0.0.1:9997`（配置管理页 `http://127.0.0.1:9997/config`），不做公网映射 |
-| 程序版本 | XiaoBot 1.34 + 本仓库补丁（`src/xiaobot-1.34` 三个文件改动，见 `patches/`） |
-| 构建环境 | Go 1.27.5 windows/amd64（`go.mod` 声明 `go 1.24.0`），`go build -ldflags "-s -w"`，产物约 24 MB |
+| 程序版本 | XiaoBot 1.34 + 本仓库补丁（`src/xiaobot-1.34` 共改动 6 个文件 + 新增 `tray/`、`platform/`，见 `patches/`） |
+| 构建环境 | Go 1.27.5 windows/amd64（`go.mod` 声明 `go 1.24.0`），`go build -ldflags "-s -w -H=windowsgui" -o xiaobot.exe .\cmd\xiaobot.go`，产物约 24 MB |
 | 大模型 | DeepSeek 官方 API，`model = deepseek-flash`（即 V4.1-Flash），`openai_backend = https://api.deepseek.com/v1` |
 | 运行模式 | 默认轮询模式（**不使用** `-t` 或 `mac_monitor.sh`） |
 | 系统提示词 | 宝宝陪伴人设，见 [`config/prompt-baby.txt`](config/prompt-baby.txt) |
@@ -46,6 +51,18 @@
   → DeepSeek 生成回答（系统提示词 = 宝宝陪伴人设）
   → MIoT 5-3 TTS 播报
   → 轮询忽略“停止播放”记录（无 answers），不当作新问题
+```
+
+**启动与后台运行流程**（`cmd/xiaobot.go` + `platform/` + `tray/`）：
+
+```
+计划任务 / 桌面快捷方式 / 双击 exe
+  → 以默认 config.json 启动时若当前目录没有该文件，自动切换到 exe 所在目录
+  → 日志重定向：stdout → run.log，stderr → run.err.log（追加写入；-console 可改回控制台）
+  → 命名互斥量 Local\XiaoBot_SingleInstance：已有实例则弹提示框并退出（不产生第二个进程）
+  → 启动 Web 服务（127.0.0.1:9997）→ 加载 .mi.token（固定为 exe 目录）→ 复用 serviceToken，跳过账号登录
+  → 初始化设备 → 在独立线程创建隐藏窗口并 Shell_NotifyIcon 添加托盘图标（内嵌 xiaobot.ico）
+  → 进入消息循环：右键菜单 / 双击 / explorer 重启后自动重加图标；点击“退出 XiaoBot” → 关 Web 服务、保存 botdata、删托盘图标、退出进程
 ```
 
 ---
@@ -121,6 +138,8 @@ Android-7.1.1-1.0.0-ONEPLUS A3010-136-<deviceId> APP/xiaomi.smarthome APPV/62830
   2. 把浏览器的 `passToken` 写入 `C:\Tools\XiaoBot\.mi.token`（JSON 包含 `device_id`、`user_id`、`pass_token`、`sids` 下的 `micoapi` 与 `xiaomiio` 等字段，服务程序会自动换取/续期 `service_token`）；
   3. 写入固定 16 位 `.device_id`，避免随机 deviceId 导致登录校验失效。
 - `.mi.token`、`.device_id`、`config.json` 建议用 icacls 限制为仅当前用户 / Administrators / SYSTEM 可读，**绝对不要提交到任何仓库**。
+- **登录态复用（本仓库补丁，`miservice/account.go`）**：原版每次启动都会调用 `account.Login(MicoApi)` 走一遍 `serviceLogin`，在海外 IP 下频繁启动会触发风控（`securityStatus=16`，返回空 `location`），表现为重启时偶发启动失败 panic。补丁在 `Login()` 加载 `.mi.token` 后，如果已有对应 `sid` 的非空 `service_token`/`ssecurity` 就直接复用、跳过账号登录；真正失效时 `Request()` 仍会清空 token 并走原来的重新登录流程。
+- **token 路径固定（`config.go`）**：`TokenPath` 默认由 `$HOME/.mi.token` 改为 `filepath.Join(GetExecutableDir(), ".mi.token")`。原版依赖 `HOME` 环境变量，从不同环境（计划任务 / 资源管理器 / 终端）启动会读到不同位置导致找不到登录态；现在无论从哪里启动都固定读取 exe 同目录下的 `.mi.token`。
 
 ### 6. 提示词（3 岁半宝宝陪伴）
 
@@ -134,6 +153,23 @@ Android-7.1.1-1.0.0-ONEPLUS A3010-136-<deviceId> APP/xiaomi.smarthome APPV/62830
 - 默认新加坡背景；涉及危险或吓人的话题先提醒去找爸爸妈妈；
 - 不声称自己做过开灯、关空调之类的实际操作。
 
+### 7. 后台运行、托盘图标与单实例（`cmd/xiaobot.go`、`tray/`、`platform/`）
+
+- **无 cmd 黑窗**：用 `-ldflags "-s -w -H=windowsgui"` 编译为 Windows GUI 子系统程序（PE subsystem = 2），计划任务直接执行 `xiaobot.exe`，不再经过 `cmd.exe /c ... >> run.log` 包装，登录时不会闪出黑色控制台窗口。
+- **日志文件重定向**：GUI 子系统没有控制台，`platform.RedirectOutputToFiles()` 在启动时把 `os.Stdout`/`os.Stderr` 指向程序目录下的 `run.log` / `run.err.log`（追加），并调用 `SetStdHandle` 让 Go 运行时 panic 堆栈也写进 `run.err.log`；加 `-console` 参数可恢复输出到控制台（调试用）。
+- **工作目录自适应**：以默认 `config.json` 启动时，若当前目录没有该文件而 exe 目录有，程序会自动 `Chdir` 到 exe 目录，保证计划任务、快捷方式、双击 exe 都能读到同目录的配置、token 与日志。
+- **托盘图标（纯 Win32 syscall，无第三方依赖）**：
+  - 在独立 goroutine 里 `LockOSThread` 创建隐藏顶层窗口，`Shell_NotifyIconW(NIM_ADD)` 添加图标，图标为 `go:embed` 内嵌的 `tray/xiaobot.ico`（多尺寸 PNG 压缩 ICO：16/20/24/32/40/48/64/128/256，蓝底笑脸；`CreateIconFromResourceEx` 加载失败时退回系统默认图标）；
+  - 左键**双击**打开配置页面；**右键**弹出菜单：`打开配置页面`、`打开 Web 对话`、分隔线、`退出 XiaoBot`（用 `ShellExecuteW` 打开浏览器，不经过 `cmd /c start`）；
+  - 选中“退出 XiaoBot” → `DestroyWindow` 结束消息循环 → 删除托盘图标 → 回调 `gracefulExit(0)`：关闭 Web 服务、保存 `botdata.storage`、关闭日志、`os.Exit(0)`；
+  - 处理 `TaskbarCreated` 广播：explorer.exe 重启后自动重新添加图标；登录初期 explorer 尚未就绪时每 2 秒重试添加。
+- **单实例**：启动时 `CreateMutexW("Local\\XiaoBot_SingleInstance")`，若已存在则写日志、弹出 `MessageBox`（“XiaoBot 已在后台运行，请在任务栏右下角的托盘区查看图标（右键可退出）。”）后退出，避免开机自启已在运行时再点桌面快捷方式产生第二个进程重复轮询/抢端口。
+- **桌面快捷方式**：目标 `C:\Tools\XiaoBot\xiaobot.exe`，参数 `-w 127.0.0.1:9997`，起始位置 `C:\Tools\XiaoBot`，图标 `C:\Tools\XiaoBot\xiaobot.ico`（把 `src/xiaobot-1.34/tray/xiaobot.ico` 一并复制到安装目录）。
+
+### 8. 非 Windows 平台兼容
+
+`tray/tray_other.go`、`platform/platform_other.go` 为 `!windows` 构建标签下的空实现（不显示托盘、不重定向、不做单实例限制），因此 Linux/macOS 交叉编译仍可通过；`-H=windowsgui` 只影响 Windows 构建。
+
 ---
 
 ## 四、构建与部署
@@ -141,22 +177,36 @@ Android-7.1.1-1.0.0-ONEPLUS A3010-136-<deviceId> APP/xiaomi.smarthome APPV/62830
 ```powershell
 # 1) 克隆本仓库后进入源码目录（go.mod 通过 replace 引用同级的 ../ninego）
 cd src\xiaobot-1.34
-go build -ldflags "-s -w" -o xiaobot.exe .\cmd\xiaobot.go
+# 后台版（无控制台窗口）+ 托盘图标 + 单实例，Windows 下必须带 -H=windowsgui
+go build -ldflags "-s -w -H=windowsgui" -o xiaobot.exe .\cmd\xiaobot.go
 ```
 
-1. 新建 `C:\Tools\XiaoBot`，放入 `xiaobot.exe`；复制 `config/config.example.json` 为 `C:\Tools\XiaoBot\config.json`，填入你的 `account`、`password`、`mi_did`、`openai_key`（或启动后在管理页填写保存）。
-2. 启动：`C:\Tools\XiaoBot\xiaobot.exe -w 127.0.0.1:9997`；打开 `http://127.0.0.1:9997/config` 检查配置，日志在 `run.log` / `run.err.log`。
-3. 首次登录如遇 `securityStatus=16` / `unsupported protocol scheme ""`，按上文“小米账号登录的特别处理”预置 `.mi.token` 与 `.device_id`。
-4. 开机自启（任务计划程序，示例）：
+1. 新建 `C:\Tools\XiaoBot`，放入编译好的 `xiaobot.exe`，并把 `src\xiaobot-1.34\tray\xiaobot.ico` 复制为 `C:\Tools\XiaoBot\xiaobot.ico`（桌面快捷方式图标用；托盘图标已内嵌在 exe 中）；复制 `config/config.example.json` 为 `C:\Tools\XiaoBot\config.json`，填入你的 `account`、`password`、`mi_did`、`openai_key`（或启动后在管理页填写保存）。
+2. 启动：直接运行 `C:\Tools\XiaoBot\xiaobot.exe -w 127.0.0.1:9997`（不会弹出 cmd 窗口，程序转入后台并在任务栏托盘区出现蓝底笑脸图标；Windows 11 默认收在右下角 `^` 隐藏图标面板里）。打开 `http://127.0.0.1:9997/config` 检查配置，日志在 `run.log` / `run.err.log`。
+3. 首次登录如遇 `securityStatus=16` / `unsupported protocol scheme ""`，按上文“小米账号登录的特别处理”预置 `.mi.token` 与 `.device_id`；之后启动会复用 `.mi.token` 里的 serviceToken，不再每次登录。
+4. 开机自启 + 桌面快捷方式（任务计划程序，示例；也可直接运行 [`scripts/install_startup.ps1`](scripts/install_startup.ps1)）：
 
 ```powershell
-$action = New-ScheduledTaskAction -Execute 'cmd.exe' `
-  -Argument '/c cd /d C:\Tools\XiaoBot && C:\Tools\XiaoBot\xiaobot.exe -w 127.0.0.1:9997 >> C:\Tools\XiaoBot\run.log 2>> C:\Tools\XiaoBot\run.err.log' `
+$action = New-ScheduledTaskAction -Execute 'C:\Tools\XiaoBot\xiaobot.exe' `
+  -Argument '-w 127.0.0.1:9997' `
   -WorkingDirectory 'C:\Tools\XiaoBot'
 $trigger = New-ScheduledTaskTrigger -AtLogOn
-$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew `
+  -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
 Register-ScheduledTask -TaskName XiaoBot -Action $action -Trigger $trigger -Settings $settings -Force
+
+# 桌面快捷方式（XiaoBot.lnk）
+$ws = New-Object -ComObject WScript.Shell
+$lnk = $ws.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'XiaoBot.lnk'))
+$lnk.TargetPath = 'C:\Tools\XiaoBot\xiaobot.exe'
+$lnk.Arguments = '-w 127.0.0.1:9997'
+$lnk.WorkingDirectory = 'C:\Tools\XiaoBot'
+$lnk.IconLocation = 'C:\Tools\XiaoBot\xiaobot.ico,0'
+$lnk.Description = 'XiaoBot - 小爱音箱 AI 助手（后台运行，托盘图标，右键退出）'
+$lnk.Save()
 ```
+
+> 升级时若计划任务里还是旧的 `cmd.exe /c ... >> run.log` 包装命令，用 `Set-ScheduledTask -TaskName XiaoBot -Action $action` 改成直接启动 exe 即可消除黑窗；日志由程序自己写入。
 
 5. 诊断脚本（`scripts/`）默认读取 `XIAOBOT_HOME`（默认 `C:/Tools/XiaoBot`）下的 `.mi.token` 与 `config.json`，设备 ID 自动从 `device_list` 获取或通过 `XIAOBOT_DEVICE_ID` 指定，不再硬编码：
 
@@ -170,11 +220,11 @@ python scripts\mi_action_probe.py action "停止播放"   # 发送 MIoT 原生�
 
 ---
 
-## 五、验收结果（A–K）
+## 五、验收结果（A–K + 后台/托盘/快捷方式）
 
 | 项 | 内容 | 结论 | 依据 |
 |---|---|---|---|
-| A | Web Chat / `/chat` 文字问答 | 通过 | DeepSeek 约 0.7s 返回正常中文回答 |
+| A | Web Chat / `/chat` 文字问答 | 通过 | DeepSeek 约 0.7s 返回正常中文回答（后台版复测 0.6s） |
 | B | L05B TTS 播报清晰完整 | 通过 | 短问答、长故事多次实测语音清晰完整 |
 | C | 语音触发 + AI 播报 | 通过 | “天空为什么是蓝色”单次 MIoT TTS `code 0`，完整播完 |
 | D | 语音问答（恐龙灭绝） | 通过 | 用户确认正常 |
@@ -185,6 +235,13 @@ python scripts\mi_action_probe.py action "停止播放"   # 发送 MIoT 原生�
 | I | 蓝牙网关子设备上报 | 通过 | 用户确认米家 App 内设备在线/正常 |
 | J | 停服务后网关保持在线 | 通过 | 两次停掉 `xiaobot.exe`（进程数为 0）期间云端 `presence='online'` |
 | K | 开机自启 | 通过 | 系统重启后自动启动；经计划任务反复重启均自动拉起 |
+| L | 后台运行（无 cmd 黑窗） | 通过 | 新版 exe 的 PE 子系统 = 2（GUI）；计划任务直接启动 exe，`MainWindowHandle=0`，无 `cmd.exe` 包装进程；日志正常追加到 `run.log` |
+| M | 托盘图标 + 托盘菜单退出 | 通过 | 日志显示“托盘: 已加载内嵌图标 / 托盘图标已添加”，`Shell_NotifyIconGetRect` 对托盘窗口返回有效矩形；触发菜单退出命令后进程优雅结束（日志：`托盘菜单: 用户选择退出 XiaoBot` → `正在退出 XiaoBot ...` → `shutdown web server.`），托盘窗口销毁、端口释放 |
+| N | 桌面快捷方式启动 | 通过 | `桌面\XiaoBot.lnk` 指向 `xiaobot.exe -w 127.0.0.1:9997`、起始位置与图标正确；通过该快捷方式启动后进程运行、托盘图标添加、`/config` 200、`/chat` 正常返回 |
+| O | 单实例（重复启动） | 通过 | 运行中再次启动 exe：弹出“XiaoBot 已在后台运行…”提示框（`#32770` 标题 XiaoBot），确认后第二个进程以退出码 0 结束，原进程不受影响 |
+| P | 登录态复用与启动速度 | 通过 | `.mi.token` 已有 `micoapi`/`xiaomiio` 的 serviceToken 时跳过 `serviceLogin`，启动约 0.5–0.8s 完成（此前每次登录 1.4s 且偶发触发风控失败） |
+
+> 说明：验收 M 的“退出”路径由脚本向托盘隐藏窗口投递菜单同款命令触发（与点击“退出 XiaoBot”走同一 `handleCommand` 入口），未使用真实鼠标点击；菜单本身按标准 Win32 `TrackPopupMenuEx` 实现，可在桌面自行右键验证。
 
 ---
 
@@ -200,6 +257,10 @@ python scripts\mi_action_probe.py action "停止播放"   # 发送 MIoT 原生�
 8. **不要公开部署面**：管理页只监听 `127.0.0.1:9997`，不要做公网端口映射或反向代理暴露；不要把真实 `config.json`、`.mi.token`、`.device_id`、日志、Cookie 提交到仓库。
 9. **只适用于 L05B**：`siid=5` 的 `aiid=3`（TTS）和 `aiid=4`（动作指令“停止播放”）以及“story 触发喜马拉雅”的行为是在 L05B 上实测的，其他型号的 MIoT 属性编号可能不同，需重新验证。
 10. **变更范围**：如果修改了 Go 源码，需要重新构建并替换 `xiaobot.exe`；如需回滚，停掉进程、覆盖旧版 exe、重新启动计划任务即可。
+11. **托盘与退出**：程序启动后在任务栏托盘区出现蓝底笑脸图标（Windows 11 默认在右下角 `^` 隐藏图标面板中，可拖到任务栏上直接显示）。右键图标 → `退出 XiaoBot` 会优雅退出（关闭 Web 服务、保存状态、移除图标）；左键双击图标或右键“打开配置页面/打开 Web 对话”会用默认浏览器打开对应页面。托盘图标依赖 explorer.exe，若资源管理器重启程序会自动重新添加。
+12. **日志与调试**：后台版没有控制台，所有输出（含启动 banner、panic 堆栈）都追加写入 `C:\Tools\XiaoBot\run.log` 与 `run.err.log`；排障时先看这两个文件。需要临时看控制台输出可加 `-console` 参数运行（GUI 子系统下由启动它的终端决定是否可见）。
+13. **重复启动**：开机自启已在运行时再双击桌面快捷方式，只会弹出“XiaoBot 已在后台运行…”提示并退出，不会产生第二个进程（互斥量 `Local\XiaoBot_SingleInstance`，仅当前登录会话有效）。
+14. **服务令牌复用**：重启程序时优先复用 `.mi.token` 里已有的 `serviceToken`，正常不再访问小米登录接口，启动更快，也避免海外 IP 频繁登录被风控（`securityStatus=16`）。若 token 真失效，程序会在下一次请求时尝试重新登录；此时若风控拦截，需要按“小米账号登录的特别处理”重新写入 `.mi.token` 后重启。
 
 ---
 
@@ -210,6 +271,10 @@ python scripts\mi_action_probe.py action "停止播放"   # 发送 MIoT 原生�
 - 媒体类回答播报结束后会再发一次“停止播放”，极少数网络上较慢时也可能延迟（视觉上表现为迟到的“安静指令”，不会有语音应答）。
 - 仅在 Windows 11 + L05B 上验证；Linux/systemd 方案来自原始文档，未实测。
 - 诊断脚本会读取 `.mi.token`，仅用于本机排障，请勿在不可信环境运行。
+- 托盘图标在 Windows 11 中默认进入“隐藏的图标”溢出面板（系统对新注册图标的默认行为），不影响使用；想常驻任务栏可在任务栏设置里打开或直接拖拽。
+- 托盘图标为程序内嵌绘制的通用图标（蓝底笑脸），不是官方 Logo；未给 exe 嵌入 Windows 资源图标（资源管理器里显示默认程序图标），桌面快捷方式通过 `xiaobot.ico` 显示自定义图标。
+- 托盘菜单目前只有打开配置页/对话页/退出三项，没有“重启”“查看日志”等更多项；`-console` 仅作调试用途。
+- 单实例互斥量是 `Local\` 会话级：同一登录会话内生效，不同 Windows 用户/会话可各运行一个实例。
 
 ---
 
@@ -217,7 +282,8 @@ python scripts\mi_action_probe.py action "停止播放"   # 发送 MIoT 原生�
 
 ```
 .
-├── README.md                          # 主文档（本文件）
+├── README.md                          # 中文主文档（本文件）
+├── README.en.md                       # English README (backup option)
 ├── .gitignore
 ├── config/
 │   ├── config.example.json            # 脱敏配置模板（凭证留空）
@@ -225,10 +291,11 @@ python scripts\mi_action_probe.py action "停止播放"   # 发送 MIoT 原生�
 ├── docs/
 │   └── DEPLOYMENT_NOTES.md            # 脱敏后的完整部署交接记录（含踩坑、时间线、验收）
 ├── patches/
-│   ├── 00-xiaobot-1.34-L05B-DeepSeek-full.diff   # 相对上游 1.34 的完整补丁
-│   ├── patch_ua_miot.diff                        # 补丁 1：MIoT 安卓 UA
+│   ├── 00-xiaobot-1.34-L05B-DeepSeek-full.diff   # 相对上游 1.34 的完整补丁（含托盘/后台/复用 token，-binary）
+│   ├── patch_ua_miot.diff                        # 补丁 1：MIoT 安卓 UA（历史存档）
 │   └── patch_ua_miot_tts_guard.diff              # 早期 TTS/静音保护补丁（历史存档）
-├── scripts/                           # 只读探测/诊断脚本（已脱敏、去硬编码）
+├── scripts/                           # 只读探测/诊断脚本 + 安装脚本（已脱敏、去硬编码）
+│   ├── install_startup.ps1            # 注册开机自启计划任务 + 创建桌面快捷方式
 │   ├── check_online.py                # 查设备云端在线状态
 │   ├── conv_probe.py                  # 查最近对话记录结构
 │   ├── mi_action_probe.py             # 发 MIoT 原生指令（5-4）/ 回读记录
@@ -240,6 +307,10 @@ python scripts\mi_action_probe.py action "停止播放"   # 发送 MIoT 原生�
 └── src/
     ├── ninego/                        # 上游 ninego 依赖（go.mod replace 引用）
     └── xiaobot-1.34/                  # XiaoBot 1.34 + 本仓库补丁
+        ├── cmd/xiaobot.go             # 入口：工作目录、日志重定向、单实例、托盘启动、优雅退出
+        ├── platform/                  # 后台运行平台能力（Windows 实现 + 其他平台空实现）
+        ├── tray/                      # 托盘图标与右键菜单（纯 Win32 syscall）+ 内嵌 xiaobot.ico
+        └── ...                        # 其余为上游源码（含对话路由/UA/token 复用改动）
 ```
 
 ---
@@ -250,7 +321,7 @@ python scripts\mi_action_probe.py action "停止播放"   # 发送 MIoT 原生�
 
 - **不包含**：真实 `config.json`（小米账号密码、`mi_did`、DeepSeek API Key）、`.mi.token`（passToken / serviceToken / userId / device_id）、`.device_id`、浏览器 Cookie 文件、验证链接、运行日志、编译产物 exe、备份二进制、`output/` 下的探测输出；
 - **占位符替换**：部署记录中出现过的 `mi_did`、设备 `deviceID`、小米账号 ID、公网 IP、Windows 用户名与主机名，统一替换为 `<...已脱敏>` 形式；
-- **脚本去硬编码**：所有 Python 脚本移除了硬编码的设备 UUID 与绝对 token 路径，改为 `XIAOBOT_HOME` 环境变量 + 自动从 `device_list` 获取设备 ID（或 `XIAOBOT_DEVICE_ID` 指定）；
+- **脚本去硬编码**：所有 Python 脚本移除了硬编码的设备 UUID 与绝对 token 路径，改为 `XIAOBOT_HOME` 环境变量 + 自动从 `device_list` 获取设备 ID（或 `XIAOBOT_DEVICE_ID` 指定）；`install_startup.ps1` 只使用 `$env`、`[Environment]::GetFolderPath('Desktop')` 和参数化安装目录/监听地址，不含个人用户名或主机名；`tray/xiaobot.ico` 为新绘制的通用图标，不含任何个人或品牌素材；
 - `config/config.example.json` 中 `account`、`password`、`mi_did`、`openai_key` 均为空字符串，`src/xiaobot-1.34/config.json` 为上游自带的空模板；
 - 已全仓库扫描确认无真实账号/密码/Key/设备 ID/Token/个人 IP 残留。`docs/DEPLOYMENT_NOTES.md` 为过程记录，早期章节中“待验证/阻断”等状态以最终验收结论为准。
 

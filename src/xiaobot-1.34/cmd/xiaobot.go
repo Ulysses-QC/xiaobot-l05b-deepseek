@@ -5,12 +5,16 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"sync"
 	"syscall"
 
 	"ninego/log"
 	"xiaobot"
 	"xiaobot/jsengine"
 	"xiaobot/log/filelogger"
+	"xiaobot/platform"
+	"xiaobot/tray"
 	"xiaobot/webui"
 )
 
@@ -28,8 +32,81 @@ func display_banner() {
 	fmt.Println("                                                                   ")
 }
 
+// ensureWorkDir 以默认 config.json 启动时，如果当前目录找不到而程序目录里有，
+// 就切换到程序目录，保证开机自启、桌面快捷方式、双击 exe 都能读到同目录的
+// config.json、.mi.token 与 run.log。
+func ensureWorkDir(cfgPath string) {
+	if cfgPath != "config.json" {
+		return
+	}
+	if _, err := os.Stat(cfgPath); err == nil {
+		return
+	}
+	exeDir := xiaobot.GetExecutableDir()
+	if exeDir == "" || exeDir == "." {
+		return
+	}
+	if _, err := os.Stat(filepath.Join(exeDir, "config.json")); err == nil {
+		_ = os.Chdir(exeDir)
+	}
+}
+
 func main() {
 	var sigch chan os.Signal
+
+	cfgPath := flag.String("c", "config.json", "加载指定的config配置文件")
+	debug := flag.String("d", "off", "日志文件记录 model: off(关闭)/info/warn/error/trace")
+	trigger := flag.Bool("t", false, "启用监控触发模式（需<mac_monitor.sh>脚本配合）\n注意: 未指定-t参数时默认启用的是轮询模式")
+	wAddr := flag.String("w", ":"+webui.WebPort, "指定web服务的端口号,格式为\"[IP:]端口\" (或用\"-\"横线关闭web服务)")
+	cfgOpen := flag.Bool("config", false, "启动后进入config配置页面")
+	webOpen := flag.Bool("webui", false, "启动后进入chat对话页面")
+	console := flag.Bool("console", false, "把日志输出到控制台（默认输出追加到 run.log / run.err.log）")
+	flag.Parse()
+
+	// 设置东八区时区
+	xiaobot.FixedZone()
+	ensureWorkDir(*cfgPath)
+
+	// 后台运行（-H=windowsgui）时没有控制台窗口，日志统一追加写入程序目录下的
+	// run.log / run.err.log；加 -console 可改为输出到控制台。
+	var logCleanup func()
+	if !*console {
+		if c, ok := platform.RedirectOutputToFiles("run.log", "run.err.log"); ok {
+			logCleanup = c
+		}
+	}
+
+	display_banner()
+
+	// 单实例：开机自启已经在运行时，用户再双击桌面快捷方式不应启动第二个进程
+	if !platform.AcquireSingleInstance(`Local\XiaoBot_SingleInstance`) {
+		log.Println("检测到 XiaoBot 已在运行，本次启动直接退出")
+		platform.NotifyAlreadyRunning("XiaoBot", "XiaoBot 已在后台运行，请在任务栏右下角的托盘区查看图标（右键可退出）。")
+		log.Close()
+		if logCleanup != nil {
+			logCleanup()
+		}
+		return
+	}
+
+	// 统一的退出流程：托盘菜单“退出”与系统信号共用
+	var exitOnce sync.Once
+	gracefulExit := func(code int) {
+		exitOnce.Do(func() {
+			log.Println("正在退出 XiaoBot ...")
+			if *wAddr != "-" {
+				webui.ShutdownWebuiServer()
+			}
+			if err := jsengine.SaveStorageToFile(); err != nil {
+				log.Println("save botdata error:", err)
+			}
+			log.Close()
+			if logCleanup != nil {
+				logCleanup()
+			}
+			os.Exit(code)
+		})
+	}
 
 	defer func() {
 		if err := jsengine.SaveStorageToFile(); err != nil {
@@ -41,22 +118,12 @@ func main() {
 				close(sigch)
 			}
 			log.Close()
+			if logCleanup != nil {
+				logCleanup()
+			}
 			os.Exit(1)
 		}
 	}()
-
-	display_banner()
-
-	// 设置东八区时区
-	xiaobot.FixedZone()
-
-	cfgPath := flag.String("c", "config.json", "加载指定的config配置文件")
-	debug := flag.String("d", "off", "日志文件记录 model: off(关闭)/info/warn/error/trace")
-	trigger := flag.Bool("t", false, "启用监控触发模式（需<mac_monitor.sh>脚本配合）\n注意: 未指定-t参数时默认启用的是轮询模式")
-	wAddr := flag.String("w", ":"+webui.WebPort, "指定web服务的端口号,格式为\"[IP:]端口\" (或用\"-\"横线关闭web服务)")
-	cfgOpen := flag.Bool("config", false, "启动后进入config配置页面")
-	webOpen := flag.Bool("webui", false, "启动后进入chat对话页面")
-	flag.Parse()
 
 	if *debug != "off" {
 		//log.SetLogger(zap.NewZapSugaredLogger())
@@ -119,17 +186,25 @@ func main() {
 			sigch = make(chan os.Signal)
 			signal.Notify(sigch, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGINT)
 			<-sigch
-			webui.ShutdownWebuiServer()
-			//return
-			if err := jsengine.SaveStorageToFile(); err != nil {
-				log.Println("save botdata error:", err)
-			}
-			log.Close()
-			os.Exit(0)
+			gracefulExit(0)
 		}()
 	}
 	if err := bot.InitAllData(); err != nil {
 		panic(err)
+	}
+	if *wAddr != "-" {
+		// 任务栏托盘图标：右键菜单可打开配置页/对话页或退出程序
+		trayHost := webui.WebAddr
+		if trayHost == "" || trayHost == "0.0.0.0" {
+			trayHost = "127.0.0.1"
+		}
+		baseURL := fmt.Sprintf("http://%s:%s", trayHost, webui.WebPort)
+		go tray.Run(tray.Options{
+			Title:     "XiaoBot · 小爱音箱 AI 助手",
+			ConfigURL: baseURL + "/config",
+			ChatURL:   baseURL + "/",
+			OnExit:    func() { gracefulExit(0) },
+		})
 	}
 	if *trigger {
 		webui.RunChat(bot)

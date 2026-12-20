@@ -781,3 +781,49 @@ panic: [xiaobot.go:39] | 初始化设备失败: 登录失败: Get "&clientSign=<
 - 文本模式实测（`/chat`，不发声）：兔子喜欢吃什么 25 字；天空为什么蓝 36 字；小兔子故事 51 字；恐龙灭绝 45 字——均为宝宝口吻、简短自然。
 - 备份：原配置 `output\backup_20261220_2032\config.json.before_child_prompt`；如需恢复原成人提示词，覆盖回 `C:/Tools/XiaoBot/config.json` 并重启计划任务。
 - 备注：程序内 `SetPrompt` 仍会追加“只回答文字不要带链接，精简，不超过 100 字”，与新提示词方向一致，未改动。
+
+---
+
+## 21. 2026-12-20 22:18 后台运行、托盘图标、桌面快捷方式（Rev 3.7）
+
+### 21.1 需求与实现
+
+- 需求：启动时不再弹出空白 cmd 窗口，改为后台运行；添加任务栏托盘图标并支持右键退出；添加桌面启动快捷方式。
+- 代码改动（相对 ua12，源码在工作区 `src/xiaobot-1.34`，已同步到仓库 `src/xiaobot-1.34`）：
+  - `cmd/xiaobot.go`：新增 `-console` 参数；启动顺序调整为 解析参数 → 设置时区 → `ensureWorkDir()`（默认 config.json 不在当前目录而 exe 目录有则切换过去）→ 日志重定向（GUI 版默认写 `run.log` / `run.err.log`）→ banner → 单实例检查 → 原有配置/Web/设备初始化 → 启动 `tray.Run()` → `bot.Run`；信号退出与托盘退出共用 `gracefulExit(code)`（关闭 Web 服务、保存 botdata、关日志、退出）。
+  - `platform/platform_windows.go` / `platform_other.go`：`RedirectOutputToFiles`（重定向 `os.Stdout/os.Stderr` 文件并 `SetStdHandle`，Go 运行时 panic 堆栈也进 `run.err.log`）、`AcquireSingleInstance`（`CreateMutexW("Local\\XiaoBot_SingleInstance")`，已存在返回 false）、`NotifyAlreadyRunning`（`MessageBoxW` 提示“已在后台运行”）。
+  - `tray/tray_windows.go` / `tray_other.go` / `tray/xiaobot.ico`：纯 `syscall` Win32 实现（无第三方依赖）——隐藏顶层窗口 + `Shell_NotifyIconW` 托盘图标；`go:embed` 内嵌多尺寸 PNG ICO（16–256，蓝底笑脸，`CreateIconFromResourceEx` 加载，失败退回系统默认图标）；左键双击打开配置页，右键 `TrackPopupMenuEx` 菜单（打开配置页面 / 打开 Web 对话 / 分隔线 / 退出 XiaoBot），`ShellExecuteW` 打开浏览器；`TaskbarCreated` 广播后自动重加图标，登录初期 explorer 未就绪时 `SetTimer` 每 2 秒重试；退出时删图标、`DestroyWindow`、`PostQuitMessage`、结束消息循环后回调 `OnExit`。
+  - `miservice/account.go`：`Login()` 加载 `.mi.token` 后若已有对应 sid 的非空 `service_token`/`ssecurity` 则直接复用返回，不再每次启动都调用 `serviceLogin`；失效时仍由 `Request()` 清 token 走重新登录。
+  - `config.go`：`TokenPath` 默认值由 `filepath.Join(os.Getenv("HOME"), ".mi.token")` 改为 `filepath.Join(GetExecutableDir(), ".mi.token")`。
+- 图标：`tray/xiaobot.ico` 为 Python 脚本（纯标准库 SDF 绘制 + 4x 超采样）生成，安装目录同时放置一份 `C:\Tools\XiaoBot\xiaobot.ico` 供桌面快捷方式引用。
+- 构建（Go 1.27.5，`-ldflags "-s -w -H=windowsgui"`，GUI 子系统 PE subsystem=2，产物约 24.3 MB）：
+  - `output\xiaobot-1.34-tray1.exe`（含托盘/后台/单实例，sha256 `48c6c2f0…`，备份于 `backup_20261220_2210\xiaobot.exe.tray1`）
+  - `output\xiaobot-1.34-tray2.exe`（+ token 复用，sha256 `b15d7ef3…`；仍受 HOME 环境影响的 TokenPath 问题，未长期部署）
+  - **最终部署 `output\xiaobot-1.34-tray3.exe` → `C:\Tools\XiaoBot\xiaobot.exe`，sha256 `cb9087f48d8cbb94267a8ecb297e03cadd76c38e6be770e2132bf3526e2d4d24`**（+ TokenPath 固定为 exe 目录）
+- 部署：
+  - 当前进程 PID 16920（ua12）停止；旧 exe 备份为 `output\backup_20261220_2210\xiaobot.exe.ua12`；计划任务 XML 备份为同目录 `XiaoBot.task.xml`。
+  - 计划任务 `XiaoBot` 仅更新 Action：`Execute=C:\Tools\XiaoBot\xiaobot.exe`、`Arguments=-w 127.0.0.1:9997`、`WorkingDirectory=C:\Tools\XiaoBot`（不再用 cmd 包装重定向日志；触发器 AtLogOn 与设置 MultipleInstances=IgnoreNew、ExecutionTimeLimit=PT0S 保持不变）。
+  - 桌面快捷方式 `%USERPROFILE%\Desktop\XiaoBot.lnk`：Target=`C:\Tools\XiaoBot\xiaobot.exe`，Arguments=`-w 127.0.0.1:9997`，WorkingDirectory=`C:\Tools\XiaoBot`，Icon=`C:\Tools\XiaoBot\xiaobot.ico,0`，Description=`XiaoBot - 小爱音箱 AI 助手（后台运行，托盘图标，右键退出）`。本机沙箱禁用 `WScript.Shell` COM，改用 Python ctypes 调 `IShellLinkW` + `IPersistFile` 创建并用同一 COM 接口回读校验通过。
+
+### 21.2 实测记录（本机，沙箱限制如实标注）
+
+| 时间 | 场景 | 结果 |
+|---|---|---|
+| 22:10:22 | `Start-ScheduledTask` 启动 tray1 | PID 19724；PE subsystem=2；`MainWindowHandle=0`；无 cmd 包装进程；`run.log` 记录 banner、配置加载、`托盘: 已加载内嵌图标`、`托盘图标已添加`；`/config` HTTP 200；`Shell_NotifyIconGetRect` 返回 `S_OK`，矩形 (3198,2064)-(3262,2160)（Win11 溢出面板未展开时返回 `^` 按钮位置，说明图标已注册到通知区域） |
+| 22:13:24 | 运行中再启动第二个 exe（单实例） | 弹出 `#32770` 标题 `XiaoBot` 提示框；确认后第二进程退出码 0；`run.log` 记录“检测到 XiaoBot 已在运行，本次启动直接退出”；原 PID 保持唯一 |
+| 22:13:36 | 向托盘隐藏窗口投递 `WM_COMMAND(3)`（与右键菜单“退出 XiaoBot”同一 `handleCommand` 入口） | 日志依次 `托盘菜单: 用户选择退出 XiaoBot` → `正在退出 XiaoBot ...` → `http: Server closed` → `shutdown web server.`；托盘窗口 0.1s 内消失；进程与 9997 端口释放；计划任务回到 Ready |
+| 22:14:25 / 22:14:58 | 通过桌面快捷方式启动 tray1（`IShellLink` + `os.startfile`） | **失败**：`run.err.log` 报 `securityTokenService error ... Get "&clientSign=...": unsupported protocol scheme ""` 后 panic 退出。根因一：每次启动都调 `serviceLogin`，连续登录触发海外 IP 风控（`securityStatus=16`，空 `location`）；根因二：快捷方式由带 `HOME=C:\Users\<已脱敏>` 的进程拉起，`TokenPath` 解析成 `$HOME/.mi.token` 不存在，`.mi.token`（实际在 `C:\Tools\XiaoBot`）完全没被读到。计划任务环境无 HOME，所以使用相对路径 `.mi.token` 恰好落在工作目录而正常 |
+| 22:16:55 | 快捷方式启动 tray2（仅加 token 复用，未改 TokenPath） | 仍失败，证实 HOME 路径问题是直接原因之一 |
+| 22:18:01 | 快捷方式启动 tray3（token 复用 + TokenPath 固定 exe 目录） | PID 11232；日志 0.48s 内 `Running xiaobot 1.34 now`、`托盘: 已加载内嵌图标`、`托盘图标已添加`；`run.err.log` 无新增错误；`/config` HTTP 200；`POST /chat`（`云为什么会下雨？`，不发声）0.6s 返回 200，回答“云里藏着好多小水珠，它们挤在一起变重了，就掉下来变成雨啦。” |
+| 22:18:33 | tray3 单实例复测 | 再启动弹提示框并记录“检测到 XiaoBot 已在运行，本次启动直接退出”，最终仅剩原实例 |
+| 22:18:37 | tray3 托盘退出复测 | 同 22:13:36：优雅退出、进程消失、端口释放 |
+| 22:18:45 | `Start-ScheduledTask` 重启（最终运行态） | PID 9152，State=Running；无 cmd 包装；`MainWindowHandle=0`；`/config` HTTP 200；日志含 `托盘图标已添加`；`Shell_NotifyIconGetRect` 再次返回 `S_OK` |
+
+- **未验证/限制说明**：沙箱禁止 `SetCursorPos`/`mouse_event` 注入真实鼠标，因此“真实鼠标右键点开菜单再点退出”未由 AI 实际操作；菜单与退出共用同一处理函数，已通过窗口消息验证退出路径；托盘图标位于 Win11 默认溢出面板内（未改变系统托盘设置），未做“登录/重启后首次出现托盘图标”的整机重启复测（AtLogOn 触发器沿用 18:34 已验证的配置，仅将 Action 改为直接启动 exe，并已用 `Start-ScheduledTask` 实测拉起、托盘添加成功）。
+- 语音链路（`xiaotalk.go` 等）在 ua12→tray3 之间**无任何改动**，E/G 等语音验收结论沿用 §19；后台版仅用 `/chat` 文本模式做非侵入复测（不触发音箱播报）。
+
+### 21.3 回滚
+
+- 停进程：`Get-Process xiaobot | Stop-Process -Force`（或托盘右键“退出 XiaoBot”）。
+- 回到 ua12：复制 `output\backup_20261220_2210\xiaobot.exe.ua12` 覆盖 `C:\Tools\XiaoBot\xiaobot.exe`，并用备份的 `XiaoBot.task.xml` 恢复旧 Action（`Register-ScheduledTask -TaskName XiaoBot -Xml (Get-Content ... -Raw)`，或手工把 Action 改回旧的 cmd 包装命令），删除 `桌面\XiaoBot.lnk`；`Start-ScheduledTask -TaskName XiaoBot`。
+- 关闭自启：`Unregister-ScheduledTask -TaskName XiaoBot -Confirm:$false`；恢复配置：`output\backup_20261220_2032\config.json.before_child_prompt`。未改路由器、音箱固件或系统设置。

@@ -72,7 +72,9 @@ func (c *Config) PostInit() error {
 		c.OpenAIBackend = v
 	}
 	if c.TokenPath == "" {
-		c.TokenPath = filepath.Join(os.Getenv("HOME"), ".mi.token")
+		// 固定使用程序所在目录的 .mi.token（绝对路径），不依赖 HOME 环境变量与当前工作目录：
+		// 从计划任务、桌面快捷方式、终端等不同环境启动时都能读到同一份登录态。
+		c.TokenPath = filepath.Join(GetExecutableDir(), ".mi.token")
 	}
 	if len(c.Keywords) == 0 {
 		c.Keywords = JarvisKeyWords
